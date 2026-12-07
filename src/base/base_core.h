@@ -4,6 +4,11 @@
 #ifndef BASE_CORE_H
 #define BASE_CORE_H
 
+// DAP-DIVERGENCE: 0 builds every guarded upstream edit back to the original RAD code
+#ifndef DAP_DIVERGENCE
+# define DAP_DIVERGENCE 1
+#endif
+
 ////////////////////////////////
 //~ rjf: Foreign Includes
 

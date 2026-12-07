@@ -491,10 +491,17 @@ d_trap_net_from_thread__step_over_line(Arena *arena, D_Entity *thread)
       
     }
     
-    // rjf: call => save stack pointer before, single-step to go into call; trap on return
+    // DAP-DIVERGENCE: call => the callee returns to the instruction after the call, where the
+    // linear-flow trap and the stack pointer check of the step already apply. Trapping
+    // every call (two debug events each) makes lines that contain hot inlined loops
+    // that call helpers effectively never finish stepping.
     else if(point->inst_flags & DASM_InstFlag_Call)
     {
+#if DAP_DIVERGENCE
+      add = 0;
+#else
       flags |= (D_TrapFlag_SaveStackPointerBefore|D_TrapFlag_SingleStepAfterHit);
+#endif
     }
     
 #if 0 // TODO(rjf): @spoof_stepping

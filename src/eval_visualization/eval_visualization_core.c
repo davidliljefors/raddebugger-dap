@@ -1877,7 +1877,13 @@ ev_string_iter_next(Arena *arena, EV_StringIter *it, String8 *out_string)
             }
             
             // rjf: try symbols
+            // DAP-DIVERGENCE: null pointers are never symbols; with no owning module the type key must not
+            // pick a dbg info (it would resolve the raw address against an unrelated module)
+#if DAP_DIVERGENCE
+            if(!ptr_data->did_prefix_content && ptr_data->value_eval.value.u64 != 0)
+#else
             if(!ptr_data->did_prefix_content)
+#endif
             {
               U64 vaddr = ptr_data->value_eval.value.u64;
               E_Module *module = &e_module_nil;
@@ -1890,24 +1896,26 @@ ev_string_iter_next(Arena *arena, EV_StringIter *it, String8 *out_string)
                 }
               }
               E_DbgInfo *dbg_info = e_dbg_info_from_module(module);
+#if !DAP_DIVERGENCE
               if(dbg_info == &e_dbg_info_nil)
               {
                 dbg_info = e_dbg_info_from_type_key(type_key);
               }
+#endif
               U32 dbg_info_num = 0;
               if(dbg_info != &e_dbg_info_nil)
               {
                 dbg_info_num = (U32)(dbg_info - e_base_ctx->dbg_infos) + 1;
               }
               RDI_Parsed *rdi = dbg_info->rdi;
-              U64 voff = vaddr - module->vaddr_range.min;
+              U64 voff = (module != &e_module_nil) ? (vaddr - module->vaddr_range.min) : 0;
               B32 good_symbol_match = 0;
               
               // NOTE(rjf): read-only -> generate non-parseable things, like type-info / inlines
               if(params->flags & EV_StringFlag_ReadOnlyDisplayRules)
               {
                 // rjf: voff -> scope
-                U64 scope_idx = rdi_vmap_idx_from_section_kind_voff(rdi, RDI_SectionKind_ScopeVMap, voff);
+                U64 scope_idx = (module != &e_module_nil) ? rdi_vmap_idx_from_section_kind_voff(rdi, RDI_SectionKind_ScopeVMap, voff) : 0;
                 
                 // rjf: scope -> # of max possible inline depth
                 U64 inline_site_count = 0;
@@ -1972,7 +1980,7 @@ ev_string_iter_next(Arena *arena, EV_StringIter *it, String8 *out_string)
                 }
                 
                 // rjf: depth == 0 or depth >= max? -> form name from scope procedure
-                else
+                else if(scope_idx != 0)
                 {
                   Temp scratch = scratch_begin(&arena, 1);
                   RDI_Scope *scope = rdi_element_from_name_idx(rdi, Scopes, scope_idx);
@@ -1981,6 +1989,26 @@ ev_string_iter_next(Arena *arena, EV_StringIter *it, String8 *out_string)
                   RDI_TypeNode *type_node = rdi_element_from_name_idx(rdi, TypeNodes, procedure->type_idx);
                   E_TypeKey type = e_type_key_ext(e_type_kind_from_rdi(type_node->kind), procedure->type_idx, dbg_info_num);
                   String8 name = fully_qualified_str8_from_rdi_symbol(scratch.arena, rdi, procedure);
+                  // DAP-DIVERGENCE: VS-style `module.exe!func(sig)` so the DAP client can tell same-named functions apart
+#if DAP_DIVERGENCE
+                  String8 mod_name = (module != &e_module_nil) ? str8_skip_last_slash(module->name) : str8_zero();
+                  String8 mod_prefix = (mod_name.size != 0)
+                                         ? push_str8f(scratch.arena, "%S!", mod_name)
+                                         : str8_zero();
+                  if(procedure->type_idx != 0 && name.size != 0)
+                  {
+                    String8List list = {0};
+                    str8_list_push(scratch.arena, &list, mod_prefix);
+                    str8_list_push(scratch.arena, &list, name);
+                    e_type_rhs_string_from_key(scratch.arena, type, &list, 0);
+                    String8 joined = str8_list_join(scratch.arena, &list, 0);
+                    *out_string = str8f(arena, "%S%S", pre_prefix, joined);
+                  }
+                  else if(name.size != 0)
+                  {
+                    *out_string = str8f(arena, "%S%S%S", pre_prefix, mod_prefix, name);
+                  }
+#else
                   if(procedure->type_idx != 0)
                   {
                     String8List list = {0};
@@ -1994,6 +2022,7 @@ ev_string_iter_next(Arena *arena, EV_StringIter *it, String8 *out_string)
                   {
                     *out_string = str8f(arena, "%S%S", pre_prefix, name);
                   }
+#endif
                   
                   good_symbol_match = (out_string->size != 0);
                   scratch_end(scratch);
@@ -2002,7 +2031,20 @@ ev_string_iter_next(Arena *arena, EV_StringIter *it, String8 *out_string)
                 // rjf: if we have a function type, but we did not generate any name, then just put a ???
                 if(out_string->size == 0 && e_type_kind_from_key(ptr_data->type->direct_type_key) == E_TypeKind_Function)
                 {
+                  // DAP-DIVERGENCE: `???` is ambiguous for clients; report `<no symbol>` (module-qualified when known)
+#if DAP_DIVERGENCE
+                  String8 mod_name = (module != &e_module_nil) ? str8_skip_last_slash(module->name) : str8_zero();
+                  if(mod_name.size != 0)
+                  {
+                    *out_string = str8f(arena, "%S%S!<no symbol>", pre_prefix, mod_name);
+                  }
+                  else
+                  {
+                    *out_string = str8f(arena, "%S<no symbol>", pre_prefix);
+                  }
+#else
                   *out_string = str8f(arena, "%S???", pre_prefix);
+#endif
                   good_symbol_match = 1;
                 }
               }

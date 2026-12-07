@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "raddbg",
+      "request": "launch",
+      "name": "Debug dap-example",
+      "program": "${workspaceFolder}/../../build/dap_example.exe",
+      "cwd": "${workspaceFolder}",
+      "stopOnEntry": false
+    }
+  ]
+}

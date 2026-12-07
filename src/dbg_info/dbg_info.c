@@ -1598,9 +1598,29 @@ di_match_artifact_create(String8 key, B32 *cancel_signal, AC_Status *status_out,
   //- rjf: find split point between container part of name & "leaf"
   U64 container_part_opl = 0;
   U64 leaf_part_first = 0;
+  // DAP-DIVERGENCE: ignore "." inside template argument lists when finding the leaf name
+#if DAP_DIVERGENCE
+  S64 leaf_template_depth = 0;
+#endif
   for(U64 off = 0; off+1 < name.size; off += 1)
   {
+#if DAP_DIVERGENCE
+    if(name.str[off] == '<')
+    {
+      leaf_template_depth += 1;
+    }
+    else if(name.str[off] == '>')
+    {
+      leaf_template_depth = ClampBot(0, leaf_template_depth-1);
+    }
+    else if(leaf_template_depth != 0)
+    {
+      continue;
+    }
+    else if(name.str[off] == '.')
+#else
     if(name.str[off] == '.')
+#endif
     {
       container_part_opl = off;
       leaf_part_first = off+1;
@@ -1757,7 +1777,12 @@ di_match_artifact_create(String8 key, B32 *cancel_signal, AC_Status *status_out,
                   }break;
                   case RDI_SectionKind_TypeNodes:
                   {
+                    // DAP-DIVERGENCE: upstream bug fix, the index is into matches[]
+#if DAP_DIVERGENCE
+                    RDI_TypeNode *type_node = rdi_element_from_name_idx(rdi, TypeNodes, matches[match_idx]);
+#else
                     RDI_TypeNode *type_node = rdi_element_from_name_idx(rdi, TypeNodes, match_idx);
+#endif
                     if(RDI_TypeKind_FirstUserDefined <= type_node->kind && type_node->kind <= RDI_TypeKind_LastUserDefined)
                     {
                       String8 match_fully_qualified_name = fully_qualified_str8_from_rdi_type(scratch.arena, rdi, type_node);

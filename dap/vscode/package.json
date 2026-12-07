@@ -1,0 +1,53 @@
+{
+  "name": "raddbg-dap",
+  "displayName": "RAD Debugger (DAP)",
+  "description": "Debug C/C++ on Windows with the RAD Debugger engine through raddbg-dapd",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Debuggers"],
+  "activationEvents": ["onDebug"],
+  "main": "./extension.js",
+  "contributes": {
+    "breakpoints": [{ "language": "c" }, { "language": "cpp" }],
+    "configuration": {
+      "title": "RAD Debugger",
+      "properties": {
+        "raddbg.adapterPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to raddbg-dapd.exe. Empty uses build\raddbg-dapd.exe at the repo root."
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "raddbg",
+        "label": "RAD Debugger",
+        "languages": ["c", "cpp"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": { "type": "string", "description": "Path to the executable to debug." },
+              "args": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Command line arguments." },
+              "cwd": { "type": "string", "default": "${workspaceFolder}", "description": "Working directory." },
+              "stopOnEntry": { "type": "boolean", "default": false, "description": "Stop at the program entry point." }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "raddbg",
+            "request": "launch",
+            "name": "RAD Debugger: launch",
+            "program": "${workspaceFolder}/build/x64-debug/app.exe",
+            "args": [],
+            "cwd": "${workspaceFolder}",
+            "stopOnEntry": false
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -621,7 +621,8 @@ e_leaf_type_key_from_name(String8 name)
   E_TypeKey key = e_leaf_builtin_type_key_from_name(name);
   if(!e_type_key_match(e_type_key_zero(), key))
   {
-    DI_Match match = di_match_from_string(name, 0, 0, 1, e_base_ctx->primary_dbg_info->dbgi_key, 0);
+    // DAP-DIVERGENCE: bounded wait for debug info (see e_di_match_wait_us)
+    DI_Match match = di_match_from_string(name, 0, 0, 1, e_base_ctx->primary_dbg_info->dbgi_key, e_di_match_endt_us());
     if(match.section_kind == RDI_SectionKind_TypeNodes)
     {
       Access *access = access_open();
@@ -838,6 +839,10 @@ e_push_parse_from_string_tokens__prec(Arena *arena, String8 text, E_TokenArray t
           prefix_unary_task->cast_type_expr = prefix_unary_cast_expr;
           SLLQueuePush(first_prefix_unary, last_prefix_unary, prefix_unary_task);
           it += 1;
+          // DAP-DIVERGENCE: keep parsing so chained prefix unary operators (!!x) work
+#if DAP_DIVERGENCE
+          continue;
+#endif
         }
       }
       

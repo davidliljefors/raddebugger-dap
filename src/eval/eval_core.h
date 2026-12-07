@@ -1170,6 +1170,13 @@ read_only global E_DbgInfo e_dbg_info_nil = {{0}, &rdi_parsed_nil};
 read_only global E_Module e_module_nil = {0};
 read_only global E_CacheBundle e_cache_bundle_nil = {0, {0}, {0}, {0}, {{0}, 0, &e_expr_nil, &e_expr_nil}, {&e_irnode_nil}};
 thread_static E_BaseCtx *e_base_ctx = 0;
+// DAP-DIVERGENCE: headless host sets this so symbol lookups wait for debug info instead of returning empty
+#if DAP_DIVERGENCE
+global U64 e_di_match_wait_us = 0;
+#define e_di_match_endt_us() (e_di_match_wait_us != 0 ? now_time_us()+e_di_match_wait_us : 0)
+#else
+#define e_di_match_endt_us() 0
+#endif
 thread_static E_IRCtx *e_ir_ctx = 0;
 thread_static E_Cache *e_cache = 0;
 

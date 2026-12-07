@@ -50,6 +50,7 @@ if "%ubsan%"=="1"                   set auto_compile_flags=%auto_compile_flags% 
 if "%opengl%"=="1"                  set auto_compile_flags=%auto_compile_flags% -DR_BACKEND=R_BACKEND_OPENGL && echo [opengl render backend]
 if "%dwarf%"=="1" if "%clang%"=="1" set auto_compile_flags=%auto_compile_flags% -gdwarf && echo [dwarf debug info]
 if "%dwarf%"==""  if "%clang%"=="1" set auto_compile_flags=%auto_compile_flags% -gcodeview
+if "%dap_divergence_off%"=="1"       set auto_compile_flags=%auto_compile_flags% -DDAP_DIVERGENCE=0 && echo [dap divergence off]
 if "%pgo%"=="1" (
   where llvm-profdata /q || echo llvm-profdata is not in the PATH || exit /b 1 
   if "%clang%"=="1" (
@@ -196,6 +197,9 @@ if "%oodle%"=="1" (
 pushd build
 if "%raddbg%"=="1"                     set didbuild=1 && %compile% ..\src\raddbg\raddbg_main.c                               %compile_link% %link_icon% %out%raddbg.exe || exit /b 1
 if "%raddbg_non_graphical%"=="1"       set didbuild=1 && %compile% -DWM_STUB=1 -DR_BACKEND=R_BACKEND_STUB ..\src\raddbg\raddbg_main.c %compile_link% %link_icon% %out%raddbg_non_graphical.exe || exit /b 1
+if "%raddbg_dapd%"=="1"                  set didbuild=1 && %compile% ..\dap\dapd_main.c                                        %compile_link% %out%raddbg-dapd.exe || exit /b 1
+if "%dap_example%"=="1"                set didbuild=1 && call clang -w -g -gcodeview -O0 ..\dap\example\main.c ..\dap\example\hot.c -o dap_example.exe || exit /b 1
+if "%dap_example_eastl%"=="1"          set didbuild=1 && call clang++ -w -std=c++17 -g -gcodeview -O0 -I..\dap\build\eabase\include\Common -I..\dap\build\eastl\include -I..\dap\build\eastl ..\dap\example-eastl\main.cpp ..\dap\example-eastl\eastl_src.cpp -o dap_example_eastl.exe || exit /b 1
 if "%com_shim%"=="1"                   set didbuild=1 && %compile% ..\src\com_shim\com_shim_main.c                           %compile_link% %out%com_shim.exe || exit /b 1
 if "%raddbg_server%"=="1"              set didbuild=1 && %compile% ..\src\raddbg_server\raddbg_server_main.c                 %compile_link% %out%raddbg_server.exe || exit /b 1
 if "%radlink%"=="1"                    set didbuild=1 && %compile% ..\src\linker\lnk.c                                       %compile_link% %linker% /NOIMPLIB %linker% /NATVIS:"%~dp0\src\linker\linker.natvis" %out%radlink.exe || exit /b 1

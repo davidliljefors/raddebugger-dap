@@ -3,3 +3,6 @@
 *~
 .vs
 tags
+dap/build/
+dap/example/build/
+__pycache__/
