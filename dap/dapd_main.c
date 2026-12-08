@@ -300,7 +300,7 @@ struct DAPD_Session
   // async progress, cancellation, and perf telemetry
   B32 client_supports_progress;
   U64 active_req_seq;
-  struct { U64 entity_id; B32 active; B32 sym_reported; } rdi_progress[256];
+  struct { U64 entity_id; U64 start_us; B32 active; B32 sym_reported; B32 timed_out; } rdi_progress[1024];
   U64 rdi_progress_count;
   U64 stop_gen;
   struct { U64 key_hash; U64 val_hash; U64 stop_gen; B32 changed; } delta_table[2048];
@@ -5968,6 +5968,8 @@ dapd_update_rdi_progress(Arena *arena)
 {
   Access *dbgi_access = access_open();
   D_EntityArray modules = d_entity_array_from_kind(D_EntityKind_Module);
+  U64 now_us = dapd_now_us();
+  B32 seen[ArrayCount(ses.rdi_progress)] = {0};
   U64 loaded_rdi = 0;
   U64 pending_pdb = 0;
   for EachIndex(idx, modules.count)
@@ -6015,21 +6017,40 @@ dapd_update_rdi_progress(Arena *arena)
     if(slot == ses.rdi_progress_count && ses.rdi_progress_count < ArrayCount(ses.rdi_progress))
     {
       ses.rdi_progress[slot].entity_id = eid;
+      ses.rdi_progress[slot].start_us = 0;
       ses.rdi_progress[slot].active = 0;
       ses.rdi_progress[slot].sym_reported = 0;
+      ses.rdi_progress[slot].timed_out = 0;
       ses.rdi_progress_count += 1;
+    }
+    if(slot < ses.rdi_progress_count)
+    {
+      seen[slot] = 1;
     }
     if(waiting)
     {
-      if(slot < ses.rdi_progress_count && !ses.rdi_progress[slot].active)
+      if(slot < ses.rdi_progress_count && !ses.rdi_progress[slot].active && !ses.rdi_progress[slot].timed_out)
       {
         ses.rdi_progress[slot].active = 1;
+        ses.rdi_progress[slot].start_us = now_us;
         if(dapd.dap_mode && ses.client_supports_progress)
         {
           String8 name = str8_skip_last_slash(dapd_normalize_path(arena, module->string));
           dapd_dap_event(arena, "progressStart",
                          push_str8f(arena, "\"progressId\":\"rdi-%I64u\",\"title\":\"Loading symbols\",\"message\":\"%S\",\"cancellable\":false",
                                     eid, dapd_json_escape(arena, name)));
+        }
+      }
+      else if(slot < ses.rdi_progress_count && ses.rdi_progress[slot].active &&
+              now_us >= ses.rdi_progress[slot].start_us &&
+              (now_us - ses.rdi_progress[slot].start_us) >= 30000000ull)
+      {
+        ses.rdi_progress[slot].active = 0;
+        ses.rdi_progress[slot].timed_out = 1;
+        if(dapd.dap_mode && ses.client_supports_progress)
+        {
+          dapd_dap_event(arena, "progressEnd",
+                         push_str8f(arena, "\"progressId\":\"rdi-%I64u\",\"message\":\"Timed out\"", eid));
         }
       }
     }
@@ -6055,6 +6076,19 @@ dapd_update_rdi_progress(Arena *arena)
       }
     }
   }
+  for EachIndex(i, ses.rdi_progress_count)
+  {
+    if(ses.rdi_progress[i].active && !seen[i])
+    {
+      ses.rdi_progress[i].active = 0;
+      if(dapd.dap_mode && ses.client_supports_progress)
+      {
+        dapd_dap_event(arena, "progressEnd",
+                       push_str8f(arena, "\"progressId\":\"rdi-%I64u\",\"message\":\"Module unloaded\"",
+                                  ses.rdi_progress[i].entity_id));
+      }
+    }
+  }
   access_close(dbgi_access);
   ses.perf.loaded_modules = modules.count;
   ses.perf.loaded_rdi_count = loaded_rdi;
@@ -6066,7 +6100,53 @@ dapd_update_rdi_progress(Arena *arena)
 }
 
 internal void
-dapd_report_events(Arena *arena, D_EventList events)
+dapd_wait_module_rdi(D_Entity *process, U64 rip)
+{
+  if(process == &d_entity_nil || rip == 0) { return; }
+  D_Entity *mod = d_module_from_process_vaddr(process, rip);
+  if(mod == &d_entity_nil) { return; }
+  DI_Key key = d_dbgi_key_from_module(mod);
+  Access *acc = access_open();
+  RDI_Parsed *rdi = di_rdi_from_key(acc, key, 1, 0);
+  if(rdi == &di_rdi_parsed_nil_waiting)
+  {
+    di_rdi_from_key(acc, key, 1, now_time_us() + 2000000);
+  }
+  access_close(acc);
+}
+
+internal B32
+dapd_is_jump_thunk(Arena *arena, D_Entity *process, D_Entity *thread, U64 rip)
+{
+  B32 is_thunk = 0;
+  if(process != &d_entity_nil && thread != &d_entity_nil && rip != 0)
+  {
+    D_ProcessMemorySlice slice = d_process_memory_slice_from_vaddr_range(arena, process->handle, r1u64(rip, rip + 32), 1, now_time_us() + 2000000);
+    if(slice.data.size > 0 && !slice.any_byte_bad)
+    {
+      U64 off = 0;
+      for(U32 i = 0; i < 3 && off < slice.data.size; i += 1)
+      {
+        DASM_Inst inst = dasm_inst_from_code(arena, thread->arch, rip + off, str8_skip(slice.data, off), DASM_Syntax_Intel);
+        if(inst.size == 0) { break; }
+        if(inst.flags & DASM_InstFlag_UnconditionalJump)
+        {
+          is_thunk = 1;
+          break;
+        }
+        if(inst.flags & (DASM_InstFlag_Call|DASM_InstFlag_Return|DASM_InstFlag_Branch|DASM_InstFlag_ChangesStackPointer))
+        {
+          break;
+        }
+        off += inst.size;
+      }
+    }
+  }
+  return is_thunk;
+}
+
+internal void
+dapd_report_events(Arena *arena, D_EventList events, B32 soft_halt_issued)
 {
   for(D_EventNode *en = events.first; en != 0; en = en->next)
   {
@@ -6161,6 +6241,11 @@ dapd_report_events(Arena *arena, D_EventList events)
       }break;
       case D_EventKind_Stopped:
       {
+        if(ev->cause == D_EventCause_InterruptedByHalt && soft_halt_issued)
+        {
+          // internal SoftHaltRefresh (e.g. setBreakpoints while running); target resumes immediately
+          break;
+        }
         U64 stop_begin_us = dapd_now_us();
         D_Entity *stop_thread = d_entity_from_handle(ev->entity);
         if(stop_thread->kind != D_EntityKind_Thread && ev->cause == D_EventCause_InterruptedByHalt)
@@ -6200,11 +6285,23 @@ dapd_report_events(Arena *arena, D_EventList events)
             break;
           }
         }
+        if(dapd.dap_mode && process != &d_entity_nil)
+        {
+          dapd_wait_module_rdi(process, ev->rip_vaddr);
+        }
         if(dapd.dap_mode && ev->cause == D_EventCause_Finished && ses.auto_out_budget > 0 && process != &d_entity_nil)
         {
           String8 step_file = {0};
           S64 step_line = 0;
           B32 has_line = dapd_line_from_vaddr(arena, process, ev->rip_vaddr, &step_file, &step_line);
+          if(!has_line && ses.last_step_kind == D_CmdKind_StepIntoLine &&
+             dapd_is_jump_thunk(arena, process, stop_thread, ev->rip_vaddr))
+          {
+            // follow jump thunks (ILT / DLL import / vtable adjustor) straight into the real callee
+            ses.auto_out_budget -= 1;
+            d_cmd(D_CmdKind_StepIntoInst, .thread = ev->entity);
+            break;
+          }
           B32 skip = !has_line && ses.last_stop_no_line;
           ses.last_stop_no_line = !has_line;
           if(!skip && ses.last_step_kind == D_CmdKind_StepIntoLine && sf_state.rule_count != 0)
@@ -6436,6 +6533,7 @@ entry_point(CmdLine *cmd_line)
     dapd_update_rdi_progress(tick_scratch.arena);
     
     //- dap: tick engine
+    B32 soft_halt_issued = d_user_state->ctrl_soft_halt_issued;
     D_EventList events = d_tick(tick_scratch.arena, &ses.no_targets, &ses.bps, &ses.path_maps, ses.selected_thread, ses.exception_filters, ses.auto_download_symbols);
     
     //- dap: forward debuggee output, then engine events
@@ -6444,7 +6542,7 @@ entry_point(CmdLine *cmd_line)
       dapd_drain_output(tick_scratch.arena);
     }
     U64 engine_done_us = dapd_now_us();
-    dapd_report_events(tick_scratch.arena, events);
+    dapd_report_events(tick_scratch.arena, events, soft_halt_issued);
     if(events.count != 0)
     {
       dapd_log("##", push_str8f(tick_scratch.arena, "tick engine %I64u us, report %I64u us, %I64u events", engine_done_us - tick_begin_us, dapd_now_us() - engine_done_us, (U64)events.count));
