@@ -6077,7 +6077,7 @@ d_ctrl_thread__run(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
         D_ServerRunCtrls *server_ctrls = d_ctrl_thread__server_run_ctrls_from_id_or_push(scratch.arena, run_ctrls, server_id);
         server_ctrls->run_entities = frozen_threads;
         server_ctrls->traps = trap_list;
-        server_ctrls->ignore_previous_exception = 1;
+        server_ctrls->ignore_previous_exception = 0;
       }
     }
     
