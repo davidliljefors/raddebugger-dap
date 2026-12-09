@@ -1000,6 +1000,9 @@ dapd_proc_name_from_voff(Arena *arena, RDI_Parsed *rdi, U64 voff)
 
 #define DAPD_UNWRAP_FLAGS (E_TypeUnwrapFlag_Modifiers|E_TypeUnwrapFlag_Aliases|E_TypeUnwrapFlag_Meta|E_TypeUnwrapFlag_Lenses)
 
+// Output cap for generic value formatting; element iteration stops once reached, so lower caps are cheaper.
+global U64 dapd_value_string_cap = 512;
+
 internal String8
 dapd_value_string_ex(Arena *arena, E_Eval eval, B32 disable_addr)
 {
@@ -1023,7 +1026,7 @@ dapd_value_string_ex(Arena *arena, E_Eval eval, B32 disable_addr)
   params.radix = ses.value_radix != 0 ? ses.value_radix : 10;
   params.limit_strings = 1;
   params.limit_strings_size = 256;
-  return ev_value_string_from_eval(arena, &params, eval, 512);
+  return ev_value_string_from_eval(arena, &params, eval, dapd_value_string_cap);
 }
 
 internal String8
@@ -1164,24 +1167,31 @@ dapd_stack_json(Arena *arena, D_Entity *thread, U64 start, U64 levels, String8 *
     U64 rip = dapd_frame_rip(&in, idx);
     D_Entity *module = d_module_from_process_vaddr(in.process, rip);
     U64 voff = d_voff_from_vaddr(module, rip);
-    U64 lookup_voff = (idx > 0 && voff > 0) ? voff-1 : voff;
+    // A software breakpoint (int3 / __debugbreak) reports rip one past the trap, which can land on the next
+    // statement; like Visual Studio, attribute frame 0 to the trapping instruction.
+    B32 after_trap = (idx == 0 && ses.last_exc.valid && ses.last_exc.code == 0x80000003 &&
+                      (ses.last_exc.rip == rip || ses.last_exc.rip + 1 == rip));
+    B32 look_back = (idx > 0 || after_trap);
+    U64 lookup_voff = (look_back && voff > 0) ? voff-1 : voff;
     DI_Key key = d_dbgi_key_from_module(module);
     RDI_Parsed *rdi = di_rdi_from_key(in.access, key, 1, 0);
     String8 name = dapd_proc_name_from_voff(arena, rdi, lookup_voff);
     if(name.size == 0) { name = push_str8f(arena, "0x%I64x", rip); }
     String8 file = {0};
     S64 line = 0;
-    B32 has_line = dapd_line_from_vaddr(arena, in.process, (idx > 0 ? rip-1 : rip), &file, &line);
+    B32 has_line = dapd_line_from_vaddr(arena, in.process, (look_back ? rip-1 : rip), &file, &line);
     String8 source = {0};
     if(has_line)
     {
       source = push_str8f(arena, "\"source\":{\"name\":\"%S\",\"path\":\"%S\"},",
                           dapd_json_escape(arena, str8_skip_last_slash(file)), dapd_json_escape(arena, file));
     }
-    str8_list_pushf(arena, &out, "%s{\"id\":%I64u,\"index\":%I64u,\"name\":\"%S\",\"module\":\"%S\",\"rip\":\"0x%I64x\",\"instructionPointerReference\":\"0x%I64x\",%S\"file\":\"%S\",\"line\":%I64d,\"column\":%I64d}",
+    B32 non_user = sf_is_non_user_code(name, module->string, has_line ? file : s(""));
+    str8_list_pushf(arena, &out, "%s{\"id\":%I64u,\"index\":%I64u,\"name\":\"%S\",\"module\":\"%S\",\"rip\":\"0x%I64x\",\"instructionPointerReference\":\"0x%I64x\",%S\"file\":\"%S\",\"line\":%I64d,\"column\":%I64d,\"isExternal\":%s}",
                     idx > start ? "," : "", dapd_frame_id(thread->id, idx), (U64)idx, dapd_json_escape(arena, name),
                     dapd_json_escape(arena, str8_skip_last_slash(module->string)),
-                    rip, rip, source, dapd_json_escape(arena, has_line ? file : s("")), has_line ? line : 0, (S64)(has_line ? 1 : 0));
+                    rip, rip, source, dapd_json_escape(arena, has_line ? file : s("")), has_line ? line : 0, (S64)(has_line ? 1 : 0),
+                    non_user ? "true" : "false");
   }
   *json_out = str8_list_join(arena, &out, 0);
   access_close(in.access);
@@ -1861,7 +1871,11 @@ dapd_inline_value_format(Arena *arena, E_Eval eval, String8 *out_val)
     *out_val = s("NULL");
     return 1;
   }
+  // Inline hints are truncated to ~80 chars by clients, so don't iterate elements past that.
+  U64 prev_cap = dapd_value_string_cap;
+  dapd_value_string_cap = 128;
   String8 val = dapd_display_value(arena, eval, 0, s("na"));
+  dapd_value_string_cap = prev_cap;
   if(kind == E_TypeKind_Ptr && (val.size == 0 || dapd_str_is_bare_hex(val)))
   {
     return 0;
@@ -3721,6 +3735,7 @@ dapd_exc_display_name(U32 code)
     if(d_exception_code_kind_code_table[k] == code) { return d_exception_code_kind_display_string_table[k]; }
   }
   if(code == 0xE06D7363u) { return s("C++ Exception"); }
+  if(code == 0x80000003u) { return s("Break instruction exception"); }
   return str8_zero();
 }
 

@@ -3796,6 +3796,14 @@ d_ctrl_thread__next_dmn_event(Arena *arena, DMN_CtrlCtx *ctrl_ctx, D_Msg *msg, D
     //
     if(!got_event && !new_events)
     {
+      // a scheduled local run can return without a reportable event (the demon consumed an
+      // uninteresting debug event); that is not a detach, so run again
+      D_ServerState *local_server_state = d_server_state_from_id(D_ServerID_LocalHost);
+      D_ServerRunCtrls *local_server_run_ctrls = d_ctrl_thread__server_run_ctrls_from_id(run_ctrls, D_ServerID_LocalHost);
+      if(d_ctrl_thread__server_is_scheduled(local_server_state, local_server_run_ctrls))
+      {
+        continue;
+      }
       event->kind = DMN_EventKind_Error;
       event->error_kind = DMN_ErrorKind_NotAttached;
       got_event = 1;

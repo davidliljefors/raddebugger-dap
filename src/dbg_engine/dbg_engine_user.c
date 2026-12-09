@@ -277,6 +277,20 @@ d_cmd_list_push_new(Arena *arena, D_CmdList *cmds, D_CmdKind kind, D_CmdParams *
 // - for any instructions which may change the stack pointer, traps are placed
 //     at them with the "save-stack-pointer | single-step-after" behaviors.
 
+// The process is halted while step traps are computed, so the code bytes can be read directly when the
+// async memory cache is stale or timed out; otherwise the step would be retried and eventually dropped.
+internal B32
+d_machine_code_direct_read(Arena *arena, D_Entity *process, Rng1U64 range, String8 *out)
+{
+  String8 data = d_data_from_process_vaddr_range(arena, process->handle, range, 0);
+  if(data.size < dim_1u64(range))
+  {
+    return 0;
+  }
+  *out = data;
+  return 1;
+}
+
 internal D_TrapNet
 d_trap_net_from_thread__step_over_inst(Arena *arena, D_Entity *thread)
 {
@@ -410,6 +424,10 @@ d_trap_net_from_thread__step_over_line(Arena *arena, D_Entity *thread)
     D_ProcessMemorySlice machine_code_slice = d_process_memory_slice_from_vaddr_range(scratch.arena, process->handle, line_vaddr_rng, 1, now_time_us()+10000);
     machine_code = machine_code_slice.data;
     good_machine_code = (machine_code.size >= dim_1u64(line_vaddr_rng) && !machine_code_slice.any_byte_bad && !machine_code_slice.stale);
+    if(!good_machine_code)
+    {
+      good_machine_code = d_machine_code_direct_read(scratch.arena, process, line_vaddr_rng, &machine_code);
+    }
     LogInfoNamedBlockF("machine_code_slice")
     {
       log_infof("stale: %i\n", machine_code_slice.stale);
@@ -638,6 +656,10 @@ d_trap_net_from_thread__step_into_line(Arena *arena, D_Entity *thread)
     D_ProcessMemorySlice machine_code_slice = d_process_memory_slice_from_vaddr_range(scratch.arena, process->handle, line_vaddr_rng, 1, now_time_us()+10000);
     machine_code = machine_code_slice.data;
     good_machine_code = (machine_code.size >= dim_1u64(line_vaddr_rng) && !machine_code_slice.any_byte_bad && !machine_code_slice.stale);
+    if(!good_machine_code)
+    {
+      good_machine_code = d_machine_code_direct_read(scratch.arena, process, line_vaddr_rng, &machine_code);
+    }
   }
   
   // rjf: machine code => ctrl flow analysis

@@ -104,9 +104,11 @@ nv_base_prefix(String8 norm)
   return str8_prefix(norm, i);
 }
 
-// removes spaces next to punctuation, so `A<B, C >` and `A<B,C>` compare equal
+// removes spaces next to punctuation, so `A<B, C >` and `A<B,C>` compare equal. When `raw_off` is given (size+1
+// entries) it receives, for each output byte, its offset in `str`, so captures can be mapped back to the PDB's
+// exact spelling - type lookups by name are whitespace-sensitive.
 internal String8
-nv_norm(Arena *arena, String8 str)
+nv_norm_mapped(Arena *arena, String8 str, U64 *raw_off)
 {
   U8 *buf = push_array(arena, U8, str.size);
   U64 out_len = 0;
@@ -121,9 +123,17 @@ nv_norm(Arena *arena, String8 str)
       B32 next_punct = (next == '<' || next == '>' || next == ',' || next == '*' || next == '&' || next == ':' || next == '(' || next == ')' || next == ' ');
       if(prev_punct || next_punct) { continue; }
     }
+    if(raw_off != 0) { raw_off[out_len] = i; }
     buf[out_len++] = c;
   }
+  if(raw_off != 0) { raw_off[out_len] = str.size; }
   return str8(buf, out_len);
+}
+
+internal String8
+nv_norm(Arena *arena, String8 str)
+{
+  return nv_norm_mapped(arena, str, 0);
 }
 
 internal void
@@ -507,8 +517,21 @@ nv_find_type_uncached(Arena *arena, E_TypeKey base, NvMatch *out, int depth)
   if(depth > 6) { return 0; }
   E_TypeKind kind = e_type_kind_from_key(base);
   if(kind != E_TypeKind_Struct && kind != E_TypeKind_Class && kind != E_TypeKind_Union) { return 0; }
-  String8 name = nv_norm(arena, e_type_string_from_key(arena, base));
-  if(nv_match_name(name, out)) { return 1; }
+  String8 raw = e_type_string_from_key(arena, base);
+  U64 *raw_off = push_array(arena, U64, raw.size + 1);
+  String8 name = nv_norm_mapped(arena, raw, raw_off);
+  if(nv_match_name(name, out))
+  {
+    for(U64 k = 0; k < out->cap_count && k < NV_MAX_CAPS; k += 1)
+    {
+      String8 cap = out->caps[k];
+      U64 start = (U64)(cap.str - name.str);
+      U64 raw_start = raw_off[start];
+      U64 raw_end = cap.size != 0 ? raw_off[start + cap.size - 1] + 1 : raw_start;
+      out->caps[k] = str8_substr(raw, r1u64(raw_start, raw_end));
+    }
+    return 1;
+  }
   E_Type *type = e_type_from_key(base);
   if(type->members != 0)
   {

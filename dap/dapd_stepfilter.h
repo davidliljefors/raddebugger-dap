@@ -470,4 +470,43 @@ sf_should_skip(String8 proc_name, String8 module_name, String8 file_path)
   return skip;
 }
 
+// Call-stack display: only Just My Code rules apply (step filters are not about frame visibility).
+// Module patterns are tried against both the full path and the file name, since .natjmc files use both forms.
+internal B32
+sf_is_non_user_code(String8 proc_name, String8 module_path, String8 file_path)
+{
+  if(!sf_state.jmc_enabled) { return 0; }
+  String8 module_name = str8_skip_last_slash(module_path);
+  B32 non_user = 0;
+  for(SF_Rule *r = sf_state.first_rule; r != 0; r = r->next)
+  {
+    B32 matched = 0;
+    switch(r->kind)
+    {
+      default:{}break;
+      case SF_RuleKind_JmcModule:
+      {
+        matched = module_path.size != 0 && (sf_wildcard_match(r->pattern, module_path, 1) || sf_wildcard_match(r->pattern, module_name, 1));
+      }break;
+      case SF_RuleKind_JmcFile:
+      {
+        matched = file_path.size != 0 && sf_wildcard_match(r->pattern, file_path, 1);
+      }break;
+      case SF_RuleKind_JmcFunc:
+      {
+        if(proc_name.size != 0 && sf_wildcard_match(r->pattern, proc_name, 0))
+        {
+          matched = (r->module_pattern.size == 0) ||
+                    sf_wildcard_match(r->module_pattern, module_path, 1) || sf_wildcard_match(r->module_pattern, module_name, 1);
+        }
+      }break;
+    }
+    if(matched)
+    {
+      non_user = !r->allow_step_into;
+    }
+  }
+  return non_user;
+}
+
 #endif // DAPD_STEPFILTER_H

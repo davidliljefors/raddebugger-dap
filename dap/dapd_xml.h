@@ -46,19 +46,34 @@ struct DX_DiagList
   U64 count;
 };
 
+typedef struct DX_LineCursor DX_LineCursor;
+struct DX_LineCursor
+{
+  U64 off;
+  U32 line;
+  U32 col;
+};
+
+// Offsets must be non-decreasing across calls on the same cursor.
+internal void
+dx_line_cursor_advance(DX_LineCursor *c, String8 src, U64 off)
+{
+  U64 limit = Min(off, src.size);
+  for(U64 k = c->off; k < limit; k += 1)
+  {
+    if(src.str[k] == '\n') { c->line += 1; c->col = 1; }
+    else { c->col += 1; }
+  }
+  c->off = Max(c->off, limit);
+}
+
 internal void
 dx_line_col_from_offset(String8 src, U64 off, U32 *line_out, U32 *col_out)
 {
-  U32 line = 1;
-  U32 col = 1;
-  U64 limit = Min(off, src.size);
-  for(U64 k = 0; k < limit; k += 1)
-  {
-    if(src.str[k] == '\n') { line += 1; col = 1; }
-    else { col += 1; }
-  }
-  *line_out = line;
-  *col_out = col;
+  DX_LineCursor c = {0, 1, 1};
+  dx_line_cursor_advance(&c, src, off);
+  *line_out = c.line;
+  *col_out = c.col;
 }
 
 internal void
@@ -139,6 +154,7 @@ dx_parse_ex(Arena *arena, String8 src, DX_DiagList *diags)
 {
   DX_Node *root = push_array(arena, DX_Node, 1);
   DX_Node *cur = root;
+  DX_LineCursor line_cursor = {0, 1, 1};
   U64 i = 0;
   while(i < src.size)
   {
@@ -203,7 +219,9 @@ dx_parse_ex(Arena *arena, String8 src, DX_DiagList *diags)
     while(i < src.size && !dx_is_space(src.str[i]) && src.str[i] != '/' && src.str[i] != '>') { i += 1; }
     DX_Node *node = push_array(arena, DX_Node, 1);
     node->tag = push_str8_copy(arena, str8_substr(src, r1u64(name_start, i)));
-    dx_line_col_from_offset(src, tag_off, &node->line, &node->col);
+    dx_line_cursor_advance(&line_cursor, src, tag_off);
+    node->line = line_cursor.line;
+    node->col = line_cursor.col;
     node->parent = cur;
     if(cur->last != 0) { cur->last->next = node; } else { cur->first = node; }
     cur->last = node;
